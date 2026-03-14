@@ -300,6 +300,8 @@ def load_model(
     model_config: Optional[Dict[str, Any]] = None,
     get_model_classes: Callable[[dict], Tuple[Type[nn.Module], Type]] = _get_classes,
     trust_remote_code: bool = False,
+    config: Optional[dict] = None,
+    weights: Optional[Dict[str, mx.array]] = None,
 ) -> Tuple[nn.Module, dict]:
     """
     Load and initialize the model from a given path.
@@ -319,6 +321,14 @@ def load_model(
         trust_remote_code (bool): If ``True``, allow executing a custom model
             architecture file specified by the config's ``model_file`` key.
             Default: ``False``.
+        config (dict, optional): If provided, use this config dict instead of
+            loading from ``model_path/config.json``. Must include
+            ``model_type`` unless ``model_file`` or a custom
+            ``get_model_classes`` is used. Note that this dict may be
+            modified in-place during model construction (e.g. quantization
+            config keys are added). Default: ``None``
+        weights (dict, optional): If provided, use this weight dict instead of
+            loading from safetensors files on disk. Default: ``None``
 
     Returns:
         Tuple[nn.Module, dict[str, Any]]: The loaded and initialized model and config.
@@ -329,18 +339,20 @@ def load_model(
             instantiated, or if the config requests a custom ``model_file`` and
             ``trust_remote_code`` is not enabled.
     """
-    config = load_config(model_path)
+    if config is None:
+        config = load_config(model_path)
     if model_config is not None:
         config.update(model_config)
 
-    weight_files = glob.glob(str(model_path / "model*.safetensors"))
+    if weights is None:
+        weight_files = glob.glob(str(model_path / "model*.safetensors"))
 
-    if not weight_files and strict:
-        raise FileNotFoundError(f"No safetensors found in {model_path}")
+        if not weight_files and strict:
+            raise FileNotFoundError(f"No safetensors found in {model_path}")
 
-    weights = {}
-    for wf in weight_files:
-        weights.update(mx.load(wf))
+        weights = {}
+        for wf in weight_files:
+            weights.update(mx.load(wf))
 
     if (model_file := config.get("model_file")) is not None:
         if not trust_remote_code:
