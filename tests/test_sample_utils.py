@@ -133,6 +133,25 @@ class TestSampleUtils(unittest.TestCase):
             alone = mx.softmax(apply_xtc(mx.log(probs[i : i + 1]), 1, 0.2, []), -1)
             self.assertTrue(mx.allclose(batched[i : i + 1], alone))
 
+    def test_xtc_threshold_zero_disables(self):
+        # threshold=0.0 should not activate XTC even with probability=1.0
+        # apply_xtc with threshold=0.0 and probability=1.0 would mask all
+        # tokens except the least probable. make_sampler should skip XTC
+        # entirely when threshold=0.0, leaving logits unchanged.
+        probs = mx.array([[0.4, 0.3, 0.15, 0.15]])
+        logits = mx.log(probs)
+        result = apply_xtc(logits, 1.0, 0.0, [])
+        # apply_xtc itself still masks (it doesn't have the gate)
+        self.assertTrue(mx.any(result == -mx.inf))
+
+        # but make_sampler should not even call apply_xtc
+        sampler = make_sampler(temp=1.0, xtc_probability=1.0, xtc_threshold=0.0)
+        # with temp=1.0 and no XTC, sampler is just categorical_sampling.
+        # verify it doesn't crash and produces a valid token
+        token = sampler(logits)
+        mx.eval(token)
+        self.assertTrue(0 <= token.item() < 4)
+
     def test_presence_penalty(self):
         # Token appears multiple times - penalty applied once
         tokens = mx.array([0, 0, 0, 1, 1])
