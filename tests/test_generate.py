@@ -1,5 +1,6 @@
 # Copyright © 2024 Apple Inc.
 
+import inspect
 import random
 import unittest
 from typing import List
@@ -7,12 +8,15 @@ from typing import List
 import mlx.core as mx
 
 from mlx_lm.generate import (
+    DEFAULT_QUANTIZED_KV_START,
     BatchGenerator,
     GenerationResponse,
     StopSequenceMatcher,
     batch_generate,
     generate,
     generate_step,
+    maybe_quantize_kv_cache,
+    speculative_generate_step,
     stream_generate,
 )
 from mlx_lm.models.cache import KVCache, RotatingKVCache
@@ -843,6 +847,35 @@ class TestGenerate(unittest.TestCase):
         )
         self.assertIsNone(response.logprobs)
         self.assertIsNone(response.token_ids)
+
+
+class TestQuantizedKVDefaults(unittest.TestCase):
+    """The library and the CLI should agree on quantized_kv_start."""
+
+    def test_defaults_match_cli_constant(self):
+        for fn in (generate_step, speculative_generate_step):
+            default = inspect.signature(fn).parameters["quantized_kv_start"].default
+            self.assertEqual(default, DEFAULT_QUANTIZED_KV_START)
+
+    def test_default_defers_quantization(self):
+        class FakeCache:
+            def __init__(self, offset):
+                self.offset = offset
+
+            def to_quantized(self, group_size, bits):
+                cache = FakeCache(self.offset)
+                cache.quantized = True
+                return cache
+
+        caches = [FakeCache(0), FakeCache(DEFAULT_QUANTIZED_KV_START)]
+        maybe_quantize_kv_cache(
+            caches,
+            quantized_kv_start=DEFAULT_QUANTIZED_KV_START,
+            kv_group_size=64,
+            kv_bits=8,
+        )
+        self.assertFalse(getattr(caches[0], "quantized", False))
+        self.assertTrue(getattr(caches[1], "quantized", False))
 
 
 if __name__ == "__main__":
