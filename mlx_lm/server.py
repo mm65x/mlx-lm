@@ -272,7 +272,9 @@ class TimeBudget:
 
 
 class ModelProvider:
-    def __init__(self, cli_args: argparse.Namespace):
+    def __init__(
+        self, cli_args: argparse.Namespace, prompt_cache: LRUPromptCache = None
+    ):
         """Load models on demand and persist them across the whole process."""
         self.cli_args = cli_args
         self.model_key = None
@@ -280,6 +282,9 @@ class ModelProvider:
         self.tokenizer = None
         self.draft_model = None
         self.is_batchable = False
+        # Shared with the ResponseGenerator so that caches from a swapped out
+        # model can be dropped at load time.
+        self.prompt_cache = prompt_cache
 
         group = mx.distributed.init()
         self.pipeline_group = group if group.size() > 1 and cli_args.pipeline else None
@@ -316,6 +321,13 @@ class ModelProvider:
         self.model = None
         self.tokenizer = None
         self.draft_model = None
+
+        # The old model's buffers go to MLX's pool and its prompt caches are
+        # unusable with the new model, so reclaim both before loading. This
+        # runs on the generation thread while nothing else is live.
+        if self.prompt_cache is not None:
+            self.prompt_cache.trim_to(n_sequences=0, n_bytes=0)
+        mx.clear_cache()
 
         # Load the model and tokenizer
         if self.is_distributed:
@@ -1709,8 +1721,7 @@ def run(
     handler_class=APIHandler,
 ):
     group = mx.distributed.init()
-    prompt_cache = LRUPromptCache(model_provider.cli_args.prompt_cache_size)
-    response_generator = ResponseGenerator(model_provider, prompt_cache)
+    response_generator = ResponseGenerator(model_provider, model_provider.prompt_cache)
     if group.rank() == 0:
         _run_http_server(host, port, response_generator)
     else:
@@ -1849,11 +1860,21 @@ def main():
         help="Maximum size in bytes of the KV caches",
     )
     parser.add_argument(
+        "--cache-limit",
+        type=_parse_size,
+        help=(
+            "Maximum size in bytes of the MLX buffer pool that holds freed "
+            "memory (default: MLX's limit, most of system memory)"
+        ),
+    )
+    parser.add_argument(
         "--pipeline",
         action="store_true",
         help="Use pipelining instead of tensor parallelism",
     )
     args = parser.parse_args()
+    if args.cache_limit is not None:
+        mx.set_cache_limit(args.cache_limit)
     if mx.metal.is_available():
         wired_limit = mx.device_info()["max_recommended_working_set_size"]
         mx.set_wired_limit(wired_limit)
@@ -1862,7 +1883,10 @@ def main():
         level=getattr(logging, args.log_level.upper(), None),
         format="%(asctime)s - %(levelname)s - %(message)s",
     )
-    run(args.host, args.port, ModelProvider(args))
+    model_provider = ModelProvider(
+        args, prompt_cache=LRUPromptCache(args.prompt_cache_size)
+    )
+    run(args.host, args.port, model_provider)
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ import io
 import json
 import threading
 import unittest
+from unittest import mock
 
 import mlx.core as mx
 import requests
@@ -14,6 +15,7 @@ from mlx_lm.models.cache import KVCache
 from mlx_lm.server import (
     APIHandler,
     LRUPromptCache,
+    ModelProvider,
     Response,
     ResponseGenerator,
     SamplingArguments,
@@ -758,6 +760,69 @@ class TestMakeSampler(unittest.TestCase):
         token = sampler(logits)
         mx.eval(token)
         self.assertEqual(token.shape, (1,))
+
+
+class TestModelProviderSwap(unittest.TestCase):
+    """A model swap must reclaim the old model's memory."""
+
+    def _make_provider(self, prompt_cache=None):
+        cli_args = type(
+            "obj",
+            (object,),
+            {
+                "model": None,
+                "adapter_path": None,
+                "draft_model": None,
+                "trust_remote_code": False,
+                "chat_template": "",
+                "use_default_chat_template": False,
+                "pipeline": False,
+                "prompt_cache_size": 10,
+            },
+        )
+        return ModelProvider(cli_args, prompt_cache=prompt_cache)
+
+    class FakeModel:
+        layers = []
+
+        def make_cache(self):
+            return []
+
+    def test_load_trims_prompt_cache_then_clears_pool(self):
+        events = []
+
+        class FakePromptCache:
+            def trim_to(self, **kwargs):
+                events.append(("trim", kwargs))
+
+        provider = self._make_provider(prompt_cache=FakePromptCache())
+        with mock.patch(
+            "mlx_lm.server.load",
+            return_value=(self.FakeModel(), object()),
+        ), mock.patch(
+            "mlx_lm.server.mx.clear_cache",
+            side_effect=lambda: events.append(("clear", None)),
+        ):
+            provider._load("fake_model")
+
+        self.assertEqual(
+            events,
+            [("trim", {"n_sequences": 0, "n_bytes": 0}), ("clear", None)],
+        )
+
+    def test_load_without_prompt_cache_still_clears_pool(self):
+        cleared = []
+        provider = self._make_provider()
+        with mock.patch(
+            "mlx_lm.server.load",
+            return_value=(self.FakeModel(), object()),
+        ), mock.patch(
+            "mlx_lm.server.mx.clear_cache",
+            side_effect=lambda: cleared.append(True),
+        ):
+            provider._load("fake_model")
+
+        self.assertEqual(cleared, [True])
 
 
 if __name__ == "__main__":
